@@ -1,14 +1,16 @@
 {
   "manifest_version": 3,
-  "name": "HealScrape Autonomous Co-Pilot",
-  "version": "2.5.0",
-  "description": "Enterprise Self-Healing Web Scraper utilizing On-Device Gemini Nano AI and Bright Data Networks.",
+  "name": "HealScrape Master Ingestion System",
+  "version": "3.0.0",
+  "description": "Self-healing web scraper with on-device Gemini Nano AI and IDM-style network interception",
   "permissions": [
+    "sidePanel",
     "activeTab",
     "scripting",
     "storage",
     "tabs",
-    "sidePanel"
+    "declarativeNetRequest",
+    "declarativeNetRequestFeedback"
   ],
   "host_permissions": [
     "http://localhost:8000/*",
@@ -26,11 +28,18 @@
       "run_at": "document_idle"
     }
   ],
+  "declarative_net_request": {
+    "rule_resources": [{
+      "id": "ruleset_media_capture",
+      "enabled": true,
+      "path": "rules.json"
+    }]
+  },
   "side_panel": {
     "default_path": "sidepanel.html"
   },
   "action": {
-    "default_title": "Toggle HealScrape Workspace"
+    "default_title": "HealScrape"
   },
   "externally_connectable": {
     "matches": [

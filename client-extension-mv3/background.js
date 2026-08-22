@@ -1,81 +1,82 @@
 // HealScrape Background Service Worker
-// Routes messages between web dashboard, content scripts, and FastAPI backend
+// Handles: web dashboard bridge, network media interception, FastAPI escalation
 
-let activeTabId = null;
-let activeConfig = { targetSelector: "", fieldKey: "", targetUrl: "" };
+const assetCache = new Set();
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-  console.log("[HealScrape] Extension installed and ready");
-});
-
-chrome.action.onClicked.addListener((tab) => {
-  chrome.sidePanel.open({ tabId: tab.id });
-});
-
+// 1. Web Dashboard Bridge
 chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
-  console.log("[HealScrape Background] External message from:", sender.origin, message);
-
   if (message.action === "START_EXTRACTION_PIPELINE" || message.action === "START_MONITOR") {
-    activeConfig = {
+    chrome.storage.local.set({
       targetSelector: message.targetSelector,
       fieldKey: message.fieldKey,
       targetUrl: message.targetUrl,
-    };
-
-    chrome.storage.local.set(activeConfig, () => {
+    }, () => {
       chrome.tabs.create({ url: message.targetUrl, active: true }, (tab) => {
-        activeTabId = tab.id;
-        console.log(`[HealScrape] Pipeline started for tab ${tab.id}: ${message.targetUrl}`);
+        console.log(`[HealScrape] Pipeline started: ${message.targetUrl} (tab ${tab.id})`);
       });
     });
-
-    sendResponse({ status: "PIPELINE_INITIALIZED", tabId: activeTabId });
+    sendResponse({ status: "PIPELINE_INITIALIZED" });
   }
-
   if (message.action === "UPDATE_SELECTOR") {
-    activeConfig.targetSelector = message.selector;
     chrome.storage.local.set({ targetSelector: message.selector });
-    if (activeTabId) {
-      chrome.tabs.sendMessage(activeTabId, {
-        event: "REPAIR_MATRIX_RECEIVED",
-        selector: message.selector,
-      });
-    }
     sendResponse({ status: "SELECTOR_UPDATED" });
   }
+  if (message.action === "GET_STATUS") {
+    chrome.storage.local.get(["targetSelector", "fieldKey", "targetUrl"], (data) => {
+      sendResponse(data);
+    });
+  }
+  return true;
 });
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.event === "LOCAL_HEAL_SUCCESS") {
-    console.log(`[HealScrape] Local heal success: ${message.selector}`);
-    chrome.runtime.sendMessage({
-      event: "HEAL_STATUS_UPDATE",
-      status: "LOCAL_HEALED",
-      selector: message.selector,
-    });
-    sendResponse({ received: true });
-  }
+// 2. IDM-Core Network Media Interceptor
+chrome.declarativeNetRequest.onRuleMatchedDebug.addListener((ruleInfo) => {
+  const url = ruleInfo.request.url;
+  if (url.startsWith("chrome-extension://") || assetCache.has(url)) return;
+  assetCache.add(url);
 
-  if (message.event === "ESCALATE_TO_BACKEND" || message.event === "ESCALATE_TO_FASTAPI") {
-    console.log("[HealScrape] Escalating to FastAPI backend...");
+  const lower = url.toLowerCase();
+  let type = "OTHER";
+  if (lower.includes(".m3u8") || lower.includes(".mpd") || lower.includes(".ts")) type = "STREAMING_MANIFEST";
+  else if (lower.match(/\.(mp4|webm|mov|avi)$/)) type = "VIDEO";
+  else if (lower.match(/\.(mp3|wav|aac|ogg)$/)) type = "AUDIO";
+  else if (lower.match(/\.(png|jpg|jpeg|webp|gif|svg)$/)) type = "IMAGE";
 
-    fetch("http://localhost:8000/api/scrape-url", {
-      method: "GET",
-    }).catch(() => {});
+  console.log(`[HealScrape IDM] Captured [${type}]: ${url}`);
 
-    fetch("http://localhost:8000/api/heal", {
+  const payload = { type, downloadLink: url, timestamp: new Date().toLocaleTimeString() };
+
+  // Log to FastAPI backend
+  fetch("http://localhost:8000/api/v1/log-media", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      domain_identifier: new URL(url).hostname,
+      asset_classification: type,
+      download_link: url,
+    }),
+  }).catch(() => {});
+
+  // Forward to dashboard
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    if (tabs[0]) {
+      chrome.tabs.sendMessage(tabs[0].id, {
+        event: "SERVER_SIDE_STREAM_CAPTURED",
+        payload,
+      }).catch(() => {});
+    }
+  });
+});
+
+// 3. FastAPI Escalation Handler
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (message.event === "ESCALATE_TO_BACKEND") {
+    fetch("http://localhost:8000/api/v1/heal", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url: message.url || message.targetUrl,
-        brokenSelector: message.brokenSelector || message.selector,
-        fieldKey: message.fieldKey || activeConfig.fieldKey,
-        rawHtml: message.html || "",
-        screenshot: message.screenshot || "",
-      }),
+      body: JSON.stringify(message),
     })
-      .then((res) => res.json())
+      .then((r) => r.json())
       .then((data) => {
         if (data.healedSelector && sender.tab) {
           chrome.tabs.sendMessage(sender.tab.id, {
@@ -83,32 +84,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             selector: data.healedSelector,
           });
         }
-        chrome.runtime.sendMessage({
-          event: "BACKEND_HEAL_COMPLETE",
-          data: data,
-        });
       })
-      .catch((err) => {
-        console.error("[HealScrape] FastAPI escalation failed:", err.message);
-        chrome.runtime.sendMessage({
-          event: "BACKEND_HEAL_FAILED",
-          error: err.message,
-        });
-      });
-
-    sendResponse({ status: "ESCALATION_SENT" });
+      .catch((e) => console.error("[HealScrape] Escalation failed:", e.message));
   }
-
-  if (message.event === "GET_STATUS") {
-    sendResponse({ activeConfig, activeTabId });
-  }
-
   return true;
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
-  if (tabId === activeTabId) {
-    activeTabId = null;
-    console.log("[HealScrape] Active tab closed, clearing pipeline");
-  }
-});
+// 4. Tab change — clear cache
+chrome.tabs.onActivated.addListener(() => assetCache.clear());

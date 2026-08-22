@@ -1,100 +1,64 @@
 // HealScrape Content Script
-// Runs inside target pages: validates data, heals locally via Gemini Nano, escalates to backend
+// Handles: DOM self-healing + network stream relay to dashboard
 
-(function () {
+(() => {
   "use strict";
 
   let healAttempts = 0;
-  const MAX_LOCAL_ATTEMPTS = 3;
+  const MAX_HEALS = 3;
 
-  function isDataCorrupted(textContent, fieldKey) {
-    if (!textContent || textContent.trim() === "") return true;
-    if (fieldKey.includes("price") || fieldKey.includes("cost")) {
-      return !/[0-9]/.test(textContent);
-    }
+  function isCorrupted(text) {
+    if (!text || !text.trim()) return true;
     return false;
   }
 
-  async function attemptOnDeviceGeminiNanoHealing(fieldKey, brokenSelector) {
+  async function healWithGeminiNano(fieldKey, brokenSelector) {
     try {
-      if (!window.ai || !window.ai.languageModel) {
-        console.warn("[HealScrape] window.ai not available");
-        return null;
-      }
-
-      const capacities = await window.ai.languageModel.capabilities();
-      if (capacities.available === "no") {
-        console.warn("[HealScrape] Gemini Nano not available on this device");
-        return null;
-      }
+      if (!window.ai || !window.ai.languageModel) return null;
+      const cap = await window.ai.languageModel.capabilities();
+      if (cap.available === "no") return null;
 
       const session = await window.ai.languageModel.create({
-        systemPrompt:
-          "You are a web extraction assistant. Return a raw CSS selector matching the DOM text. No markdown, no code fences.",
+        systemPrompt: "Return a raw CSS selector. No markdown, no code fences.",
       });
-
-      const pageText = document.body.innerText.substring(0, 3000);
-      const prompt = `Find the CSS selector for the element containing '${fieldKey}'. The old selector '${brokenSelector}' broke. Page text:\n${pageText}`;
-
-      const result = await session.prompt(prompt);
+      const result = await session.prompt(
+        `Find CSS selector for '${fieldKey}'. Old selector '${brokenSelector}' broke. Page text:\n${document.body.innerText.substring(0, 2500)}`
+      );
       session.destroy();
-
-      const cleaned = result.trim().replace(/```css|```/g, "").trim();
-      console.log(`[HealScrape] Gemini Nano suggested: ${cleaned}`);
-      return cleaned;
-    } catch (e) {
-      console.error("[HealScrape] Local Gemini Nano error:", e.message);
+      return result.trim().replace(/```css|```/g, "").trim();
+    } catch {
       return null;
     }
   }
 
-  function dispatchDataPacket(statusStr, selectorUsed, dataValue) {
-    const streamEvent = new CustomEvent("AegisDataIngestionStream", {
-      detail: {
-        status: statusStr,
-        selector: selectorUsed,
-        dataValue: dataValue,
-        timestamp: new Date().toLocaleTimeString(),
-      },
-    });
-    window.dispatchEvent(streamEvent);
+  function dispatch(eventName, data) {
+    window.dispatchEvent(new CustomEvent(eventName, { detail: data }));
   }
 
-  async function checkAndHeal() {
-    const config = await new Promise((resolve) => {
-      chrome.storage.local.get(["targetSelector", "fieldKey"], resolve);
-    });
-
+  async function checkHealth() {
+    const config = await new Promise((r) =>
+      chrome.storage.local.get(["targetSelector", "fieldKey"], r)
+    );
     if (!config.targetSelector) return;
 
-    const targetNode = document.querySelector(config.targetSelector);
-    const extractedValue = targetNode ? targetNode.textContent.trim() : null;
+    const node = document.querySelector(config.targetSelector);
+    const value = node ? node.textContent.trim() : null;
 
-    if (isDataCorrupted(extractedValue, config.fieldKey)) {
-      console.warn(
-        `[HealScrape] Data corruption detected on: ${config.targetSelector}`
-      );
-
-      if (healAttempts < MAX_LOCAL_ATTEMPTS) {
+    if (isCorrupted(value)) {
+      if (healAttempts < MAX_HEALS) {
         healAttempts++;
-        const patched = await attemptOnDeviceGeminiNanoHealing(
-          config.fieldKey,
-          config.targetSelector
-        );
-
-        if (patched && document.querySelector(patched)) {
-          console.log(`[HealScrape] Locally healed: ${patched}`);
-          chrome.storage.local.set({ targetSelector: patched });
-          dispatchDataPacket(
-            "LOCAL_HEALED",
-            patched,
-            document.querySelector(patched).textContent.trim()
-          );
+        const fixed = await healWithGeminiNano(config.fieldKey, config.targetSelector);
+        if (fixed && document.querySelector(fixed)) {
+          chrome.storage.local.set({ targetSelector: fixed });
+          dispatch("AegisDataIngestionStream", {
+            status: "LOCAL_HEALED",
+            selector: fixed,
+            dataValue: document.querySelector(fixed).textContent.trim(),
+            timestamp: new Date().toLocaleTimeString(),
+          });
           return;
         }
       }
-
-      console.log("[HealScrape] Escalating to FastAPI backend...");
       chrome.runtime.sendMessage({
         event: "ESCALATE_TO_BACKEND",
         url: window.location.href,
@@ -102,30 +66,42 @@
         fieldKey: config.fieldKey,
         html: document.documentElement.outerHTML,
       });
-      dispatchDataPacket("ESCALATING", config.targetSelector, "...");
+      dispatch("AegisDataIngestionStream", {
+        status: "ESCALATING",
+        selector: config.targetSelector,
+        dataValue: "...",
+        timestamp: new Date().toLocaleTimeString(),
+      });
     } else {
       healAttempts = 0;
-      dispatchDataPacket("EXTRACTION_SUCCESS", config.targetSelector, extractedValue);
+      dispatch("AegisDataIngestionStream", {
+        status: "SUCCESS",
+        selector: config.targetSelector,
+        dataValue: value,
+        timestamp: new Date().toLocaleTimeString(),
+      });
     }
   }
 
-  const observer = new MutationObserver(() => {
-    checkAndHeal();
+  // MutationObserver for dynamic SPAs
+  new MutationObserver(checkHealth).observe(document.body, {
+    childList: true,
+    subtree: true,
   });
 
-  observer.observe(document.body, { childList: true, subtree: true });
+  // Periodic health check
+  setInterval(checkHealth, 3000);
 
-  setInterval(checkAndHeal, 3000);
-
-  chrome.runtime.onMessage.addListener((message) => {
-    if (message.event === "REPAIR_MATRIX_RECEIVED") {
-      console.log(
-        `[HealScrape] Remote heal received: ${message.selector}`
-      );
-      chrome.storage.local.set({ targetSelector: message.selector });
+  // Listen for network captures from background
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg.event === "SERVER_SIDE_STREAM_CAPTURED") {
+      dispatch("AegisNetworkStreamDiscovered", msg.payload);
+    }
+    if (msg.event === "REPAIR_MATRIX_RECEIVED") {
+      chrome.storage.local.set({ targetSelector: msg.selector });
       healAttempts = 0;
     }
   });
 
-  console.log("[HealScrape] Content script active on:", window.location.href);
+  console.log("[HealScrape] Active on:", window.location.href);
 })();

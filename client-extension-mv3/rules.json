@@ -1,0 +1,12 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": { "type": "allow" },
+    "condition": {
+      "urlFilter": "*",
+      "resourceTypes": ["media", "image", "xmlhttprequest", "other"],
+      "regexFilter": "\\.(mp4|m3u8|mp3|mov|avi|ts|webm|png|jpg|jpeg|webp|gif|mpd)(\\?.*)?$"
+    }
+  }
+]

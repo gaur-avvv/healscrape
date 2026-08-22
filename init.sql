@@ -95,3 +95,12 @@ INSERT INTO sites (id, name, url) VALUES
     ('site-001', 'books-toscrape-demo', 'https://books.toscrape.com/'),
     ('site-002', 'quotes-toscrape', 'https://quotes.toscrape.com/')
 ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS intercepted_network_media (
+    id SERIAL PRIMARY KEY,
+    domain_identifier VARCHAR(255) NOT NULL,
+    asset_classification VARCHAR(100) NOT NULL,
+    download_link TEXT NOT NULL,
+    intercepted_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    CONSTRAINT unique_download_link UNIQUE (download_link)
+);
