@@ -1,39 +1,42 @@
-import { useState, useEffect } from "react";
-import Dashboard from "./pages/Dashboard";
-import Benchmark from "./pages/Benchmark";
-import Repairs from "./pages/Repairs";
-import StrategyGraph from "./pages/StrategyGraph";
+import { useState } from "react";
 
 const API = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 export default function App() {
   const [page, setPage] = useState("dashboard");
+  const [health, setHealth] = useState(null);
+  const [error, setError] = useState(null);
+
+  const fetchHealth = async () => {
+    try {
+      const res = await fetch(`${API}/api/health`);
+      const data = await res.json();
+      setHealth(data);
+      setError(null);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
 
   return (
-    <div className="app">
-      <aside className="sidebar">
-        <h1>HealScrape</h1>
-        <nav>
-          <a href="#" className={page === "dashboard" ? "active" : ""} onClick={() => setPage("dashboard")}>
-            Dashboard
-          </a>
-          <a href="#" className={page === "strategies" ? "active" : ""} onClick={() => setPage("strategies")}>
-            Strategies
-          </a>
-          <a href="#" className={page === "repairs" ? "active" : ""} onClick={() => setPage("repairs")}>
-            Repairs
-          </a>
-          <a href="#" className={page === "benchmark" ? "active" : ""} onClick={() => setPage("benchmark")}>
-            Benchmark
-          </a>
-        </nav>
-      </aside>
-      <main className="main">
-        {page === "dashboard" && <Dashboard api={API} />}
-        {page === "strategies" && <StrategyGraph api={API} />}
-        {page === "repairs" && <Repairs api={API} />}
-        {page === "benchmark" && <Benchmark api={API} />}
-      </main>
+    <div style={{ fontFamily: "sans-serif", padding: 20, background: "#0d1117", color: "#c9d1d1", minHeight: "100vh" }}>
+      <h1 style={{ color: "#58a6ff" }}>HealScrape</h1>
+      <p>API URL: {API}</p>
+      {error && <p style={{ color: "#f85149" }}>Error: {error}</p>}
+      {health && <p style={{ color: "#3fb950" }}>API Status: {health.status}</p>}
+      <button onClick={fetchHealth} style={{ padding: "8px 16px", background: "#238636", color: "white", border: "none", borderRadius: 6, cursor: "pointer", marginTop: 10 }}>
+        Test API Connection
+      </button>
+      <nav style={{ marginTop: 20, display: "flex", gap: 10 }}>
+        <button onClick={() => setPage("dashboard")} style={{ padding: "6px 12px", background: page === "dashboard" ? "#238636" : "#30363d", color: "white", border: "none", borderRadius: 4 }}>Dashboard</button>
+        <button onClick={() => setPage("strategies")} style={{ padding: "6px 12px", background: page === "strategies" ? "#238636" : "#30363d", color: "white", border: "none", borderRadius: 4 }}>Strategies</button>
+        <button onClick={() => setPage("repairs")} style={{ padding: "6px 12px", background: page === "repairs" ? "#238636" : "#30363d", color: "white", border: "none", borderRadius: 4 }}>Repairs</button>
+        <button onClick={() => setPage("benchmark")} style={{ padding: "6px 12px", background: page === "benchmark" ? "#238636" : "#30363d", color: "white", border: "none", borderRadius: 4 }}>Benchmark</button>
+      </nav>
+      <div style={{ marginTop: 20, padding: 16, background: "#161b22", borderRadius: 8, border: "1px solid #30363d" }}>
+        <h3>{page.charAt(0).toUpperCase() + page.slice(1)}</h3>
+        <p style={{ opacity: 0.7 }}>Page content for {page}</p>
+      </div>
     </div>
   );
 }
