@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "HealScrape Autonomous Co-Pilot",
+  "version": "2.5.0",
+  "description": "Enterprise Self-Healing Web Scraper utilizing On-Device Gemini Nano AI and Bright Data Networks.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "http://localhost:8000/*",
+    "http://localhost:5173/*",
+    "http://localhost:3000/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*/*", "http://localhost/*"],
+      "js": ["content_script.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Toggle HealScrape Workspace"
+  },
+  "externally_connectable": {
+    "matches": [
+      "http://localhost:5173/*",
+      "http://localhost:3000/*",
+      "https://*.vercel.app/*"
+    ]
+  }
+}

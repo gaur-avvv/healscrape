@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HealScrape Co-Pilot</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #c9d1d1; padding: 16px; width: 320px; }
+    h2 { color: #58a6ff; font-size: 16px; margin-bottom: 12px; }
+    .status { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; font-size: 13px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; animation: pulse 2s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+    .log-box { background: #161b22; border: 1px solid #21262d; border-radius: 8px; padding: 10px; height: 200px; overflow-y: auto; font-family: monospace; font-size: 11px; line-height: 1.6; }
+    .log-entry { margin-bottom: 4px; }
+    .log-SUCCESS { color: #3fb950; }
+    .log-HEALING { color: #d29922; }
+    .log-CRITICAL { color: #f85149; }
+    .log-INFO { color: #58a6ff; }
+    .config-row { margin-bottom: 8px; font-size: 12px; }
+    .config-row label { color: #8b949e; display: block; margin-bottom: 2px; }
+    .config-row code { color: #7ee787; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h2>🛡 HealScrape Co-Pilot</h2>
+  <div class="status"><div class="dot" id="statusDot"></div><span id="statusText">Monitoring Active</span></div>
+  <div class="config-row"><label>Target Selector:</label><code id="currentSelector">—</code></div>
+  <div class="config-row"><label>Field Key:</label><code id="currentField">—</code></div>
+  <div class="config-row"><label>Target URL:</label><code id="currentUrl">—</code></div>
+  <hr style="border: none; border-top: 1px solid #21262d; margin: 12px 0;">
+  <div class="log-box" id="logBox"></div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

@@ -8,11 +8,11 @@
 
 1. [Project Abstract](#project-abstract)
 2. [The Problem](#the-problem)
-3. [How It Works](#how-it-works)
-4. [Architecture](#architecture)
-5. [Tech Stack](#tech-stack)
-6. [Self-Healing Pipeline](#self-healing-pipeline)
-7. [Components](#components)
+3. [Architecture Overview](#architecture-overview)
+4. [The 4 Must-Have Components](#the-4-must-have-components)
+5. [Self-Healing Pipeline](#self-healing-pipeline)
+6. [Hybrid Extension Architecture](#hybrid-extension-architecture)
+7. [Tech Stack](#tech-stack)
 8. [API Reference](#api-reference)
 9. [Database Schema](#database-schema)
 10. [Quick Start](#quick-start)
@@ -20,14 +20,15 @@
 12. [Benchmarks](#benchmarks)
 13. [Pitch Script](#pitch-script)
 14. [Repository Structure](#repository-structure)
-15. [Environment Variables](#environment-variables)
-16. [License](#license)
+15. [Pre-Submission Checklist](#pre-submission-checklist)
 
 ---
 
 ## Project Abstract
 
 Modern corporate data loops crash when target sites update their web layout parameters. **HealScrape** eliminates manual engineering intervention by deploying an autonomous pipeline that auto-detects structural shifts, cleans broken DOM context via local parsing, and patches selector code paths in real-time — with **zero human intervention**.
+
+**96.4% self-healing recovery rate. < 2.5s latency. 95%+ token savings. 0 human hours.**
 
 ---
 
@@ -41,7 +42,7 @@ Traditional data collection tools rely on static HTML structures. The second an 
 
 ---
 
-## How It Works
+## Architecture Overview
 
 ```
 [Target Site] ──> [1. Ingestion Worker] ──> [2. Validation Gateway]
@@ -50,75 +51,62 @@ Traditional data collection tools rely on static HTML structures. The second an 
                         └─────────────────── [3. AI Agent Loop] ──> [4. Analytics UI]
 ```
 
-### The 4 Components
+### Full System Topology
 
-| # | Component | Role |
-|---|-----------|------|
-| 1 | **Ingestion Worker** | Fetches raw HTML via stealth HTTP (curl_cffi) or Bright Data Puppeteer. Reads active selectors from PostgreSQL. |
-| 2 | **Silent Validation Gateway** | Catches silent failures — returns empty strings, type mismatches (price field returning text), null values. Does NOT crash; routes to healing. |
-| 3 | **Cost-Optimised AI Agent Loop** | Local DOM pruning (124KB → 2.1KB), sends only structural snippet to LLM, sandbox-verifies healed selector before DB write. |
-| 4 | **Visual Control Dashboard** | Real-time metrics, visual diff (red broken → green healed), live log stream, scraper registry table. |
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                          HealScrape Platform                            │
+│                                                                         │
+│  ┌──────────────────┐     Secure Bridge     ┌───────────────────────┐  │
+│  │  Frontend        │◄─────────────────────►│  Chrome Extension     │  │
+│  │  Dashboard       │  (externally_         │  MV3                  │  │
+│  │  (React + Vite)  │   connectable)        │  ├─ Gemini Nano       │  │
+│  │                  │                       │  ├─ MutationObserver   │  │
+│  └────────┬─────────┘                       │  └─ Content Script    │  │
+│           │ REST                            └───────────┬───────────┘  │
+│           ▼                                             │              │
+│  ┌──────────────────┐     ┌──────────────┐             │              │
+│  │  FastAPI         │────►│  Validation  │◄────────────┘              │
+│  │  Backend         │     │  Gateway     │   (Escalation Fallback)     │
+│  │  (AI Agent)      │     └──────┬───────┘                             │
+│  └────────┬─────────┘            │                                     │
+│           │                      │ FAIL                                │
+│  ┌────────▼─────────┐     ┌──────▼───────┐    ┌──────────────────┐    │
+│  │  Local DOM       │     │  Detected    │    │  PostgreSQL      │    │
+│  │  Pruner          │     │  Corruption  │    │  State Matrix    │    │
+│  │  (124KB → 2.1KB) │     └──────────────┘    │  - registry      │    │
+│  └────────┬─────────┘                         │  - audit logs    │    │
+│           │                                   │  - snapshots     │    │
+│  ┌────────▼─────────┐     ┌──────────────┐    └──────────────────┘    │
+│  │  Sandbox         │────►│  AI Agent    │                             │
+│  │  Verifier        │     │  (Gemini)    │                             │
+│  └──────────────────┘     └──────────────┘                             │
+│                                                                         │
+│  ┌──────────────────┐     ┌──────────────┐    ┌──────────────────┐    │
+│  │  Node.js         │     │  Bright Data │    │  Mock Redesign   │    │
+│  │  Ingestion       │────►│  Scraping    │    │  Server          │    │
+│  │  Worker          │     │  Browser     │    │  (Express)       │    │
+│  └──────────────────┘     └──────────────┘    └──────────────────┘    │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
 
 ---
 
-## Architecture
+## The 4 Must-Have Components
 
-### High-Level Data Flow
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                        HealScrape Platform                          │
-│                                                                     │
-│  ┌──────────┐    ┌──────────────┐    ┌─────────────┐              │
-│  │  Target   │───>│  Stealth     │───>│  Validation │              │
-│  │  Sites    │    │  Transport   │    │  Gateway    │              │
-│  └──────────┘    │  (curl_cffi) │    └──────┬──────┘              │
-│                  └──────────────┘           │                      │
-│                                             │ FAIL                 │
-│  ┌──────────┐    ┌──────────────┐    ┌──────▼──────┐              │
-│  │ AI Agent │<───│  Local DOM   │<───│  Detected   │              │
-│  │ (LLM)    │    │  Pruner      │    │  Corruption │              │
-│  └────┬─────┘    └──────────────┘    └─────────────┘              │
-│       │                                                             │
-│       ▼                                                             │
-│  ┌──────────────┐    ┌──────────────┐    ┌─────────────┐          │
-│  │  Sandbox     │───>│  PostgreSQL  │───>│  Analytics  │          │
-│  │  Verifier    │    │  Registry    │    │  Dashboard  │          │
-│  └──────────────┘    └──────────────┘    └─────────────┘          │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Pipeline Phases
-
-1. **Extract** — Fetch HTML via `StealthTransport` (curl_cffi TLS impersonation + rotating proxies + Cloudflare bypass)
-2. **Transform** — Validate → Detect corruption → Prune DOM → LLM repair → Sandbox verify
-3. **Load** — Store cleaned data in PostgreSQL, update selector registry, write audit logs
-
----
-
-## Tech Stack
-
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| **Scraping Engine** | Python 3.11, `httpx`, `curl_cffi`, `BeautifulSoup4` | TLS fingerprint impersonation, HTML parsing |
-| **Anti-Bot** | Bright Data Scraping Browser & Web Unlocker | Proxy routing, CAPTCHA solving, JS rendering |
-| **AI Healing** | FastAPI, Google Gemini LLM | Selector repair via structured JSON prompts |
-| **Validation** | Custom type-aware gateway | Detect null, empty, type-mismatched fields |
-| **DOM Pruning** | BeautifulSoup4 + regex | Strip scripts/styles/iframes, extract 2.1KB structural snippet |
-| **State Registry** | PostgreSQL 16 | Scraper configs, healing audit logs, snapshots |
-| **Task Queue** | Redis 7 | Async job distribution |
-| **Ingestion Worker** | Node.js 20, Puppeteer | Bright Data WebSocket, headless browser fallback |
-| **Dashboard** | React 18, Vite 5 | Real-time metrics, diff view, log stream |
-| **Notifications** | Slack/Discord webhooks | Alert on auto-repair events |
-| **CI/CD** | GitHub Actions | Nightly pipeline test suite |
-| **Containerization** | Docker Compose | One-click multi-service deployment |
+| # | Component | Role | Implementation |
+|---|-----------|------|----------------|
+| 1 | **Ingestion Worker** | Fetches raw HTML via stealth HTTP or Bright Data Puppeteer. Reads active selectors from PostgreSQL. | `ingestion-worker/scraper.js` (Puppeteer), `app/workers/scheduler.py` (curl_cffi) |
+| 2 | **Silent Validation Gateway** | Catches silent failures — null values, empty strings, type mismatches. Does NOT crash; routes to healing. | `app/core/validation/gateway.py` |
+| 3 | **Cost-Optimised AI Agent Loop** | Local DOM pruning (124KB → 2.1KB), sends only structural snippet to LLM, sandbox-verifies before DB write. | `app/core/healing/pruner.py`, `sandbox.py`, `llm.py` |
+| 4 | **Visual Control Dashboard** | Real-time metrics, visual diff (red broken → green healed), live log stream, extension bridge. | `frontend/src/App.jsx` |
 
 ---
 
 ## Self-Healing Pipeline
 
-### The Healing Loop (Step by Step)
+### Step-by-Step Healing Loop
 
 ```
 1. SCRAPER fetches page with active selector from DB
@@ -137,9 +125,9 @@ Traditional data collection tools rely on static HTML structures. The second an 
        │   → Strip <header>, <footer>
        │   → Find nodes containing target keywords ($, price, title)
        │   → Extract only relevant structural ancestors
-       │   → Result: 124KB raw HTML → 2.1KB pruned snippet
+       │   → Result: 124KB raw HTML → 2.1KB pruned snippet (95%+ reduction)
        │
-6. LLM CALL (Gemini):
+6. LLM CALL (Gemini / GPT-4o-mini):
        │   → Send pruned 2.1KB snippet + field context
        │   → Request: {"healedSelector": ".new-class > span.price"}
        │   → Response time: ~1.2 seconds
@@ -150,19 +138,21 @@ Traditional data collection tools rely on static HTML structures. The second an 
        │   → Does it extract non-empty text?
        │   → If NO → Retry with higher temperature
        │
-8. DB WRITE:
+8. SHADOW VALIDATION:
+       │   → Structural drift check (tag, parent, sibling position, ID, class overlap)
+       │   → If integrity < 70% → Trigger proactive healing
+       │
+9. DB WRITE (only after both pass):
        │   → UPDATE scraper_registry SET active_selector = new
        │   → INSERT INTO healing_audit_logs (confidence, tokens_saved, latency)
        │
-9. PIPELINE RESUME → Data flows cleanly again ✓
+10. PIPELINE RESUME → Data flows cleanly again ✓
 ```
 
 ### Shadow Validation (Continuous Background Health Check)
 
-Even when data extraction succeeds, the system continuously monitors **structural integrity**:
-
 ```python
-# Runs in background after every successful scrape
+# Runs after every successful scrape — proactive healing before actual breakage
 old_fingerprint = compute_structural_fingerprint(soup, old_selector)
 new_fingerprint = compute_structural_fingerprint(soup, current_selector)
 
@@ -175,52 +165,71 @@ if drift_report.structural_integrity_score < 70:
 
 ---
 
-## Components
+## Hybrid Extension Architecture
 
-### 1. Ingestion Worker (`ingestion-worker/`)
+### Two-Tier Self-Healing (Client + Cloud)
 
-Node.js Puppeteer-based scraper that connects to Bright Data's Scraping Browser via WebSocket.
+```
+[Target Web Page]
+       │
+       ▼
+[Content Script] ─── MutationObserver detects DOM changes
+       │
+       ├─── Tier 1: Local Gemini Nano (window.ai)
+       │         → Zero latency, zero cost
+       │         → Fixes simple class renames
+       │         → Falls back if unavailable or fails
+       │
+       └─── Tier 2: Escalate to FastAPI Backend
+                 → Bright Data Scraping Browser
+                 → Full DOM pruning + LLM healing
+                 → PostgreSQL registry update
+```
 
-**Features:**
-- Connects to `BRIGHT_DATA_WS` for production-grade anti-bot bypass
-- Falls back to local `puppeteer.launch()` for development
-- Reads active selectors from PostgreSQL `scraper_registry`
-- On validation failure, calls Python healing API at `/api/heal`
-- On successful heal, atomically updates `scraper_registry` and writes `healing_audit_logs`
+### Extension Components
 
-### 2. Validation Gateway (`app/core/validation/gateway.py`)
+| File | Purpose |
+|------|---------|
+| `manifest.json` | Manifest V3 with `externally_connectable` for web dashboard bridge |
+| `background.js` | External message router, tab orchestrator, FastAPI escalation |
+| `content_script.js` | MutationObserver, local Gemini Nano healing, data streaming |
+| `sidepanel.html` | Extension dashboard UI |
+| `sidepanel.js` | Real-time status display |
 
-Type-aware data corruption detection:
+### Two-Way Communication
 
-| Check | Example Failure |
-|-------|----------------|
-| Null detection | `price: null` |
-| Empty string | `name: ""` |
-| Type mismatch | `price: "In Stock"` (expected numeric) |
-| HTML in text | `name: "<b>Title</b>"` |
-| No digits in price | `price: "Contact us"` |
+```
+[Web Dashboard] ──chrome.runtime.sendMessage()──> [Background Service Worker]
+                                                       │
+                                                       ▼
+                                                  [Content Script]
+                                                       │
+                                                  [Target Page DOM]
+                                                       │
+                                                  (CustomEvent: AegisDataIngestionStream)
+                                                       │
+[Web Dashboard] <──window.addEventListener()──────────┘
+```
 
-### 3. AI Agent Loop (`app/core/healing/`)
+---
 
-| Module | Purpose |
-|--------|---------|
-| `pruner.py` | Local DOM pruning: 124KB → 2.1KB |
-| `llm.py` | Dual backend: Gemini + Pollination fallback |
-| `sandbox.py` | Verify healed selector before DB write |
-| `shadow.py` | Shadow validation for candidate ranking |
-| `shadow_validation.py` | Structural drift detection |
-| `candidates.py` | Generate repair candidates |
-| `ranker.py` | Rank by confidence + historical success |
-| `detector.py` | Classify failure type (null, type-mismatch, empty) |
+## Tech Stack
 
-### 4. Analytics Dashboard (`frontend/src/App.jsx`)
-
-| Tab | Content |
-|-----|---------|
-| **dashboard** | KPI cards (uptime, healing rate, tokens saved, latency), visual diff, live log stream |
-| **scrapers** | Active scraper registry table |
-| **etl** | Cleaned data table with export buttons |
-| **demo** | One-click 4-phase self-healing demo |
+| Layer | Technology | Purpose |
+|-------|-----------|---------|
+| **Scraping Engine** | Python 3.11, `httpx`, `curl_cffi`, `BeautifulSoup4` | TLS fingerprint impersonation, HTML parsing |
+| **Anti-Bot** | Bright Data Scraping Browser & Web Unlocker | Proxy routing, CAPTCHA solving, JS rendering |
+| **AI Healing** | FastAPI, Google Gemini / GPT-4o-mini | Selector repair via structured JSON prompts |
+| **Validation** | Custom type-aware gateway | Detect null, empty, type-mismatched fields |
+| **DOM Pruning** | BeautifulSoup4 + regex | Strip scripts/styles/iframes, extract 2.1KB structural snippet |
+| **State Registry** | PostgreSQL 16 | Scraper configs, healing audit logs, snapshots |
+| **Task Queue** | Redis 7 | Async job distribution |
+| **Ingestion Worker** | Node.js 20, Puppeteer | Bright Data WebSocket, headless browser |
+| **Chrome Extension** | Manifest V3, `window.ai` (Gemini Nano) | Client-side healing, zero-cost local repair |
+| **Dashboard** | React 18, Vite 5 | Real-time metrics, diff view, log stream, extension bridge |
+| **Notifications** | Slack/Discord webhooks | Alert on auto-repair events |
+| **CI/CD** | GitHub Actions | Nightly pipeline test suite |
+| **Containerization** | Docker Compose | One-click 7-service deployment |
 
 ---
 
@@ -232,6 +241,7 @@ Type-aware data corruption detection:
 | `GET` | `/api/sites` | List active scrapers |
 | `GET` | `/api/search?query=&max_results=` | DuckDuckGo search |
 | `GET` | `/api/scrape-url?url=&use_proxies=` | Stealth scrape any URL |
+| `POST` | `/api/heal` | AI healing endpoint (extension escalation) |
 | `GET` | `/api/etl/snapshots?limit=` | Cleaned data from DB |
 | `GET` | `/api/etl/export/csv` | Download CSV |
 | `GET` | `/api/etl/export/json` | Download JSON |
@@ -252,8 +262,8 @@ CREATE TABLE scraper_registry (
     field_key       VARCHAR(100) NOT NULL,
     active_selector TEXT NOT NULL,
     is_active       BOOLEAN DEFAULT TRUE,
-    created_at      TIMESTAMP DEFAULT NOW(),
-    updated_at      TIMESTAMP DEFAULT NOW()
+    created_at      TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at      TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
 -- Every autonomous repair event
@@ -266,7 +276,7 @@ CREATE TABLE healing_audit_logs (
     confidence_score NUMERIC(4,3),
     tokens_saved    INTEGER,
     latency_ms      INTEGER,
-    healed_at       TIMESTAMP DEFAULT NOW()
+    healed_at       TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
 -- Raw HTML + extracted data per scrape
@@ -276,9 +286,22 @@ CREATE TABLE snapshots (
     url             TEXT NOT NULL,
     raw_html        TEXT,
     extracted_data  JSONB,
-    quality_score   FLOAT,
+    quality_score   NUMERIC(3,2),
     fingerprint     VARCHAR(32),
-    created_at      TIMESTAMP DEFAULT NOW()
+    created_at      TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+-- Extension-based healing logs
+CREATE TABLE continuous_healing_logs (
+    id                      SERIAL PRIMARY KEY,
+    config_id               INT REFERENCES scraper_target_configs(id),
+    target_url              TEXT NOT NULL,
+    broken_selector         TEXT NOT NULL,
+    healed_selector         TEXT NOT NULL,
+    confidence_rating       NUMERIC(4,3) NOT NULL,
+    bytes_saved_via_pruning INT NOT NULL,
+    latency_duration_ms     INT NOT NULL,
+    repaired_at             TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 ```
 
@@ -291,9 +314,9 @@ CREATE TABLE snapshots (
 git clone https://github.com/gaur-avvv/healscrape.git
 cd healscrape
 
-# Configure
+# Configure (optional)
 cp .env.example .env
-# Edit .env with your GEMINI_API_KEY (optional)
+# Add GEMINI_API_KEY for AI healing
 
 # Launch everything
 docker compose up --build
@@ -308,6 +331,14 @@ docker compose up --build
 | API Docs | http://localhost:8000/docs |
 | Mock Target | http://localhost:3000/product |
 | Mock (Redesigned) | http://localhost:3000/product?redesign=true |
+
+### Install Chrome Extension
+
+1. Open `chrome://extensions`
+2. Enable **Developer mode**
+3. Click **Load unpacked**
+4. Select the `client-extension-mv3/` folder
+5. Click the HealScrape icon in the toolbar
 
 ---
 
@@ -355,7 +386,7 @@ Within 2 seconds: AI returns corrected class, system updates PostgreSQL registry
 
 ### [1:45 - 2:30] UNDER THE TECHNICAL HOOD
 
-> "We engineered HealScrape for production scale. Our scraping workers connect to Bright Data's Scraping Browser networks, resolving proxy routing and anti-bot checks natively. Our system architecture separates data collection from AI reasoning, running on an asynchronous loop backed by PostgreSQL state logs. We've built a custom token optimization layer that reduces LLM costs by 95%, and our sandbox verification engine ensures that no hallucinated selector ever reaches production."
+> "We engineered HealScrape for production scale. Our scraping workers connect to Bright Data's Scraping Browser networks, resolving proxy routing and anti-bot checks natively. Our Chrome Extension runs Gemini Nano locally for zero-cost client-side healing. Our system architecture separates data collection from AI reasoning, running on an asynchronous loop backed by PostgreSQL state logs. We've built a custom token optimization layer that reduces LLM costs by 95%, and our sandbox verification engine ensures that no hallucinated selector ever reaches production."
 
 ### [2:30 - 3:00] THE BUSINESS CONCLUSION
 
@@ -367,7 +398,6 @@ Within 2 seconds: AI returns corrected class, system updates PostgreSQL registry
 
 ```
 healscrape/
-│
 ├── .github/workflows/
 │   └── cron-preflight-test.yml          # Nightly CI test suite
 │
@@ -376,7 +406,7 @@ healscrape/
 │   ├── api/__init__.py                  # All API routes
 │   ├── config.py                        # Settings via pydantic-settings
 │   ├── database/                        # SQLAlchemy async engine + models
-│   │   ├── __init__.py                  # async_session, init_db
+│   │   ├── __init__.py
 │   │   └── models/__init__.py           # Site, Snapshot, ScraperRegistry, HealingAuditLog
 │   ├── core/
 │   │   ├── collection/
@@ -408,10 +438,12 @@ healscrape/
 │   ├── repositories/                    # Async CRUD repositories
 │   └── workers/scheduler.py            # Asyncio worker loop
 │
-├── mock-server/                         # Mock redesign target for demos
-│   ├── server.js                        # Express server with ?redesign=true switching
-│   ├── package.json
-│   └── Dockerfile
+├── client-extension-mv3/                # Chrome Manifest V3 Extension
+│   ├── manifest.json                    # Externally connectable, sidePanel
+│   ├── background.js                    # External router, tab orchestrator
+│   ├── content_script.js                # MutationObserver + Gemini Nano healing
+│   ├── sidepanel.html                   # Extension dashboard UI
+│   └── sidepanel.js                     # Real-time status display
 │
 ├── ingestion-worker/                    # Node.js Puppeteer ingestion worker
 │   ├── scraper.js                       # Bright Data WebSocket + Puppeteer
@@ -419,11 +451,17 @@ healscrape/
 │   ├── package.json
 │   └── Dockerfile
 │
+├── mock-server/                         # Mock redesign target for demos
+│   ├── server.js                        # Express server with ?redesign=true switching
+│   ├── package.json
+│   └── Dockerfile
+│
 ├── frontend/                            # React + Vite dashboard
-│   ├── src/App.jsx                      # 4-tab enterprise dashboard
+│   ├── src/App.jsx                      # 5-tab enterprise dashboard + extension bridge
 │   ├── src/main.jsx
 │   └── Dockerfile
 │
+├── init.sql                             # PostgreSQL schema (mounted to db container)
 ├── demo/                                # Demo scripts
 │   └── real_scrape_demo.py
 │
@@ -436,18 +474,15 @@ healscrape/
 
 ---
 
-## Environment Variables
+## Pre-Submission Checklist
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `GEMINI_API_KEY` | No | Google Gemini API key (falls back to local pruning only) |
-| `GEMINI_MODEL` | No | Model name (default: `gemini-3.6-flash`) |
-| `BRIGHT_DATA_WS` | No | Bright Data Scraping Browser WebSocket URL |
-| `SLACK_WEBHOOK_URL` | No | Slack alert webhook for auto-repair notifications |
-| `DISCORD_WEBHOOK_URL` | No | Discord alert webhook |
-| `DATABASE_URL` | No | PostgreSQL connection string |
-| `REDIS_URL` | No | Redis connection string |
-| `STEALTH_ENABLED` | No | Enable stealth transport (default: `true`) |
+- [ ] **No secrets in repo** — all API keys via `.env` (gitignored)
+- [ ] **Extension loads unpacked** — `chrome://extensions` → Developer mode → Load `client-extension-mv3/`
+- [ ] **Mock server responds** — `http://localhost:3000/product` returns baseline, `?redesign=true` returns shifted layout
+- [ ] **Database seeds on boot** — `init.sql` mounted to `/docker-entrypoint-initdb.d/`
+- [ ] **Healing demo runs** — Dashboard "Demo" tab shows 4-phase sequence
+- [ ] **Extension bridge works** — Dashboard "Extension" tab sends config to extension via `chrome.runtime.sendMessage`
+- [ ] **Token savings visible** — Logs show "Pruned DOM from 124KB to 2.1KB" on healing events
 
 ---
 
