@@ -63,8 +63,10 @@ class HealScrapeOrchestrator:
             drift = calculate_drift("page", old_snapshot.fingerprint, new_fingerprint)
             if drift.significant and not quality.valid:
                 result = await self._heal(soup, html, site_id, data, quality.score, result, drift.drift_score)
-            elif quality.valid:
-                result.strategy_used = extraction[list(extraction.keys())[0]].strategy if extraction else "unknown"
+            elif quality.valid and extraction:
+                first_key = next(iter(extraction), None)
+                if first_key:
+                    result.strategy_used = extraction[first_key].strategy
 
         await self.snapshot_repo.save(
             site_id=site_id,
@@ -150,5 +152,5 @@ class HealScrapeOrchestrator:
     def _get_expected_value(self, field_name: str) -> Optional[str]:
         for field in self.schema.fields:
             if field.name == field_name:
-                return None
+                return field.default_value if hasattr(field, 'default_value') else None
         return None

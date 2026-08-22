@@ -96,5 +96,46 @@ def start_scheduler():
     asyncio.run(worker_main())
 
 
+# --- Redis queue stubs (used by API routes) ---
+
+async def enqueue_task(url: str, site_name: str, site_id: str | None = None) -> str:
+    import redis.asyncio as aioredis
+    import json as _json
+    task_id = str(uuid.uuid4())
+    try:
+        r = aioredis.from_url(get_settings().redis_url, decode_responses=True)
+        await r.lpush("healscrape:queue", _json.dumps({
+            "id": task_id, "url": url, "site_name": site_name, "site_id": site_id,
+        }))
+        await r.close()
+    except Exception:
+        pass
+    return task_id
+
+
+async def get_queue_status() -> dict:
+    import redis.asyncio as aioredis
+    try:
+        r = aioredis.from_url(get_settings().redis_url, decode_responses=True)
+        ql = await r.llen("healscrape:queue")
+        dl = await r.llen("healscrape:dlq")
+        await r.close()
+        return {"queue_length": ql, "dlq_length": dl, "workers": {}, "worker_count": 0}
+    except Exception:
+        return {"queue_length": 0, "dlq_length": 0, "workers": {}, "worker_count": 0}
+
+
+async def get_task_result(task_id: str) -> dict | None:
+    import redis.asyncio as aioredis
+    import json as _json
+    try:
+        r = aioredis.from_url(get_settings().redis_url, decode_responses=True)
+        raw = await r.get(f"healscrape:result:{task_id}")
+        await r.close()
+        return _json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
 if __name__ == "__main__":
     start_scheduler()

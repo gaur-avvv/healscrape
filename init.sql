@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     site_id VARCHAR REFERENCES sites(id) ON DELETE CASCADE,
     url VARCHAR(2048) NOT NULL,
     raw_html TEXT,
+    strategy_id VARCHAR REFERENCES strategies(id) ON DELETE SET NULL,
     extracted_data JSONB,
     quality_score NUMERIC(3,2) DEFAULT 0.0,
     fingerprint VARCHAR(32),
