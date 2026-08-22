@@ -193,3 +193,65 @@ async def get_benchmark():
         recovered=result["recovered"],
         recovery_rate=result["recovery_rate"],
     )
+
+
+@router.get("/social/reddit/{subreddit}")
+async def scrape_reddit(subreddit: str, sort: str = "hot", limit: int = 25):
+    from app.core.social.scrapers.reddit import RedditScraper
+    from app.core.social.analysis.sentiment import SentimentAnalyzer
+
+    scraper = RedditScraper()
+    posts = await scraper.fetch_subreddit(subreddit, sort=sort, limit=limit)
+    await scraper.close()
+
+    analyzer = SentimentAnalyzer()
+    for post in posts:
+        result = await analyzer.analyze(post.content[:500])
+        if result:
+            post.sentiment = result.label
+            post.sentiment_score = result.score
+
+    return {"platform": "reddit", "subreddit": subreddit, "posts": [p.model_dump() for p in posts], "count": len(posts)}
+
+
+@router.get("/social/youtube/trending")
+async def youtube_trending(region: str = "US"):
+    from app.core.social.scrapers.youtube import YouTubeScraper
+
+    scraper = YouTubeScraper()
+    posts = await scraper.fetch_trending(region=region)
+    await scraper.close()
+
+    return {"platform": "youtube", "region": region, "posts": [p.model_dump() for p in posts], "count": len(posts)}
+
+
+@router.get("/social/youtube/{video_id}")
+async def youtube_video(video_id: str):
+    from app.core.social.scrapers.youtube import YouTubeScraper
+    from app.core.social.analysis.sentiment import SentimentAnalyzer
+
+    scraper = YouTubeScraper()
+    post = await scraper.fetch_video(video_id)
+    await scraper.close()
+
+    if not post:
+        return {"error": "Video not found"}
+
+    analyzer = SentimentAnalyzer()
+    result = await analyzer.analyze(post.content[:500])
+    if result:
+        post.sentiment = result.label
+        post.sentiment_score = result.score
+
+    return {"platform": "youtube", "post": post.model_dump()}
+
+
+@router.get("/social/analyze")
+async def analyze_content(text: str):
+    from app.core.social.analysis.sentiment import SentimentAnalyzer
+
+    analyzer = SentimentAnalyzer()
+    result = await analyzer.analyze(text)
+    if result:
+        return result.model_dump()
+    return {"error": "Could not analyze text"}
