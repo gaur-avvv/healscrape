@@ -6,26 +6,15 @@ from dataclasses import dataclass
 
 logger = logging.getLogger("healscrape.llm")
 
-_BACKEND = os.environ.get("LLM_BACKEND", "gemini").lower()
-
 _GEMINI_AVAILABLE = False
-_POLLINATION_AVAILABLE = False
 
-if _BACKEND == "gemini":
-    try:
-        import google.generativeai as genai
-        _GEMINI_AVAILABLE = bool(os.environ.get("GEMINI_API_KEY"))
-        if _GEMINI_AVAILABLE:
-            genai.configure(api_key=os.environ.get("GEMINI_API_KEY"))
-    except ImportError:
-        pass
-
-if _BACKEND == "pollination":
-    try:
-        import httpx
-        _POLLINATION_AVAILABLE = True
-    except ImportError:
-        pass
+try:
+    import google.generativeai as genai
+    _GEMINI_AVAILABLE = bool(os.environ.get("GEMINI_API_KEY"))
+    if _GEMINI_AVAILABLE:
+        genai.configure(api_key=os.environ.get("GEMINI_API_KEY"))
+except ImportError:
+    pass
 
 
 @dataclass
@@ -92,44 +81,6 @@ async def _call_gemini(prompt: str, model: str = "gemini-1.5-flash") -> Optional
     return None
 
 
-async def _call_pollination(prompt: str) -> Optional[LLMRepairSuggestion]:
-    try:
-        import httpx
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            headers = {"Content-Type": "application/json"}
-            api_key = os.environ.get("POLLINATION_API_KEY", "")
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            resp = await client.post(
-                "https://api.pollination.ai/openai/chat/completions",
-                json={
-                    "model": "openai/gpt-4o-mini",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.1,
-                    "max_tokens": 300,
-                },
-                headers=headers,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                start = content.find("{")
-                end = content.rfind("}") + 1
-                if start >= 0 and end > start:
-                    result = json.loads(content[start:end])
-                    return LLMRepairSuggestion(
-                        strategy_type=result.get("strategy_type", "css"),
-                        selector=result.get("selector", ""),
-                        reasoning=result.get("reasoning", ""),
-                        confidence=result.get("confidence", 0.5),
-                    )
-            else:
-                logger.warning(f"Pollination API returned status {resp.status_code}")
-    except Exception as e:
-        logger.warning(f"Pollination LLM call failed: {e}")
-    return None
-
-
 async def llm_suggest_repair(
     field_name: str,
     dom_region: str,
@@ -138,21 +89,20 @@ async def llm_suggest_repair(
     candidate_elements: list[str],
     model: str = "",
 ) -> Optional[LLMRepairSuggestion]:
+    if not _GEMINI_AVAILABLE:
+        return None
     prompt = _build_prompt(field_name, dom_region, failed_strategy, expected_value, candidate_elements)
+    return await _call_gemini(prompt, model or os.environ.get("GEMINI_MODEL", "gemini-3.6-flash"))
 
-    if _BACKEND == "gemini" and _GEMINI_AVAILABLE:
-        result = await _call_gemini(prompt, model or os.environ.get("GEMINI_MODEL", "gemini-3.6-flash"))
-        if result:
-            return result
 
-    if _BACKEND == "pollination" and _POLLINATION_AVAILABLE:
-        result = await _call_pollination(prompt)
-        if result:
-            return result
-
-    if _BACKEND == "gemini" and not _GEMINI_AVAILABLE and _POLLINATION_AVAILABLE:
-        result = await _call_pollination(prompt)
-        if result:
-            return result
-
-    return None
+def compute_token_savings(raw_html_size: int, pruned_size: int) -> dict:
+    raw_tokens = raw_html_size // 4
+    pruned_tokens = pruned_size // 4
+    saved = max(0, raw_tokens - pruned_tokens)
+    pct = (saved / raw_tokens * 100) if raw_tokens > 0 else 0
+    return {
+        "raw_tokens": raw_tokens,
+        "pruned_tokens": pruned_tokens,
+        "tokens_saved": saved,
+        "savings_pct": round(pct, 1),
+    }

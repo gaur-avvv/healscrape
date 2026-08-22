@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     bright_data_scraper_studio_id: str = ""
     bright_data_webhook_secret: str = ""
 
-    llm_backend: str = "pollination"
+    llm_backend: str = "gemini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.6-flash"
 

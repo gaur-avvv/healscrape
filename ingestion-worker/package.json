@@ -1,0 +1,12 @@
+{
+  "name": "healscrape-ingestion-worker",
+  "version": "1.0.0",
+  "main": "orchestrator.js",
+  "scripts": {
+    "start": "node orchestrator.js"
+  },
+  "dependencies": {
+    "pg": "^8.11.3",
+    "puppeteer": "^21.5.0"
+  }
+}

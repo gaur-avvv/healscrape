@@ -73,7 +73,33 @@ services:
     ports:
       - "5173:5173"
     environment:
-      - VITE_API_URL=http://localhost:8000
+      - VITE_API_URL=http://localhost:8000/api
+
+  mock-server:
+    build:
+      context: ./mock-server
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  ingestion-worker:
+    build:
+      context: ./ingestion-worker
+      dockerfile: Dockerfile
+    environment:
+      - DATABASE_URL=postgresql://healscrape:healscrape@db:5432/healscrape
+      - BRIGHT_DATA_WS=${BRIGHT_DATA_WS:-}
+      - HEALING_API_URL=http://api:8000
+    depends_on:
+      db:
+        condition: service_healthy
+      mock-server:
+        condition: service_started
 
 volumes:
   pgdata:

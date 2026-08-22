@@ -6,9 +6,11 @@ from app.core.quality.scoring import score_extraction
 from app.core.quality.contracts import EntitySchema, FieldSchema, FieldType
 from app.core.intelligence.fingerprints import compute_fingerprint
 from app.core.intelligence.drift import calculate_drift
+from app.core.healing.detector import classify_failure, FailureType
 from app.core.healing.candidates import generate_candidates
 from app.core.healing.ranker import rank_candidates
 from app.core.healing.shadow import shadow_validate
+
 
 MUTATION_TYPES = [
     "class_rename",
@@ -107,6 +109,10 @@ async def run_chaos_benchmark(html: str, fields: dict, schema: EntitySchema, ite
         mutated_html, mutated_element = mutate_html(html, mutation_type)
         soup = BeautifulSoup(mutated_html, "lxml")
 
+        old_fingerprint = compute_fingerprint(html)
+        new_fingerprint = compute_fingerprint(mutated_html)
+        drift = calculate_drift("page", old_fingerprint, new_fingerprint)
+
         extraction = router.extract_all(soup, fields)
         data = {k: v.value for k, v in extraction.items()}
         quality = score_extraction(data, schema)
@@ -120,11 +126,7 @@ async def run_chaos_benchmark(html: str, fields: dict, schema: EntitySchema, ite
             ranked = rank_candidates(candidates)
             if ranked:
                 best = ranked[0]
-                shadow = await shadow_validate(
-                    soup, fields, schema, data,
-                    {"field_name": "price", **best.config},
-                    best.strategy_type,
-                )
+                shadow = await shadow_validate(soup, fields, schema, data, {"field_name": "price", **best.config}, best.strategy_type)
                 if shadow.improved:
                     recovered += 1
                     results.append({"mutation": mutation_type, "recovered": True, "healed": True, "quality": shadow.new_score})

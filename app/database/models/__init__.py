@@ -112,3 +112,29 @@ class Snapshot(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     site = relationship("Site", back_populates="snapshots")
+
+
+class ScraperRegistry(Base):
+    __tablename__ = "scraper_registry"
+
+    id = Column(String, primary_key=True)
+    domain_name = Column(String, nullable=False)
+    field_key = Column(String, nullable=False)
+    active_selector = Column(Text, nullable=False)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class HealingAuditLog(Base):
+    __tablename__ = "healing_audit_logs"
+
+    id = Column(String, primary_key=True)
+    registry_id = Column(String, ForeignKey("scraper_registry.id"))
+    target_url = Column(Text, nullable=False)
+    broken_selector = Column(Text, nullable=False)
+    healed_selector = Column(Text, nullable=False)
+    confidence_score = Column(Float, nullable=False)
+    tokens_saved = Column(Integer, nullable=False)
+    latency_ms = Column(Integer, nullable=False)
+    healed_at = Column(DateTime, default=datetime.utcnow)

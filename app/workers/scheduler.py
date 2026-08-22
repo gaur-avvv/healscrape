@@ -1,11 +1,18 @@
 import asyncio
 import logging
-from app.core.collection.transport import Transport
-from app.core.orchestrator import HealScrapeOrchestrator
-from app.core.quality.contracts import EntitySchema, FieldSchema, FieldType
+import uuid
+from datetime import datetime
+
+import sys
+sys.path.insert(0, "/app")
+
+from app.config import get_settings
 from app.database import async_session
 from app.database.models import Site, StrategyTypeEnum
 from app.repositories import StrategyRepository, RepairEventRepository, SnapshotRepository
+from app.core.collection.transport import StealthTransport
+from app.core.orchestrator import HealScrapeOrchestrator
+from app.core.quality.contracts import EntitySchema, FieldSchema, FieldType
 
 logger = logging.getLogger("healscrape.worker")
 
@@ -19,90 +26,74 @@ DEMO_SCHEMA = EntitySchema(
 )
 
 DEMO_FIELDS = {
-    "name": {"css_selector": "h1"},
-    "price": {"css_selector": ".price"},
-    "image": {"css_selector": "img"},
+    "name": {"css_selector": "h1, .product_title, .product-name"},
+    "price": {"css_selector": ".price, .product-price, [data-price]"},
+    "image": {"css_selector": "img.product-image, .product img"},
 }
 
 
-async def run_scrape_job(url: str, site_name: str, site_id: str | None = None):
-    logger.info(f"Scraping {url}")
-    transport = Transport()
+async def scrape_and_store(url: str, site_name: str):
+    transport = StealthTransport()
+    try:
+        html, status, code = await transport.fetch(url)
+        if not html:
+            logger.warning(f"Failed to fetch {url}: status={status}")
+            return None
 
-    async with async_session() as session:
-        from sqlalchemy import select
-        if site_id is None:
-            stmt = select(Site).where(Site.name == site_name)
-            result = await session.execute(stmt)
+        async with async_session() as session:
+            from sqlalchemy import select
+            result = await session.execute(select(Site).where(Site.name == site_name))
             site = result.scalar_one_or_none()
             if not site:
-                import uuid
                 site = Site(id=str(uuid.uuid4()), name=site_name, url=url)
                 session.add(site)
                 await session.commit()
-            site_id = site.id
 
-        strategy_repo = StrategyRepository(session)
-        repair_repo = RepairEventRepository(session)
-        snapshot_repo = SnapshotRepository(session)
+            strategy_repo = StrategyRepository(session)
+            repair_repo = RepairEventRepository(session)
+            snapshot_repo = SnapshotRepository(session)
 
-        orchestrator = HealScrapeOrchestrator(
-            strategy_repo=strategy_repo,
-            repair_repo=repair_repo,
-            snapshot_repo=snapshot_repo,
-            schema=DEMO_SCHEMA,
-            fields=DEMO_FIELDS,
-        )
-
-        html, status, code = await transport.fetch(url)
-
-    await transport.close()
-
-    if not html:
-        logger.error(f"Failed to fetch {url}: {status} ({code})")
-        return
-
-    async with async_session() as session:
-        strategy_repo = StrategyRepository(session)
-        repair_repo = RepairEventRepository(session)
-        snapshot_repo = SnapshotRepository(session)
-
-        orchestrator = HealScrapeOrchestrator(
-            strategy_repo=strategy_repo,
-            repair_repo=repair_repo,
-            snapshot_repo=snapshot_repo,
-            schema=DEMO_SCHEMA,
-            fields=DEMO_FIELDS,
-        )
-
-        result = await orchestrator.run(html, url, site_id)
-
-    logger.info(f"Status: {result.status}, Quality: {result.quality_score:.2f}, Healed: {result.healed}")
-    if result.healed_fields:
-        logger.info(f"Healed fields: {result.healed_fields}")
-    if result.repair_event_id:
-        logger.info(f"Repair event: {result.repair_event_id}")
-
-    return result
-
-
-async def scheduler_loop():
-    from app.config import get_settings
-    settings = get_settings()
-
-    while True:
-        try:
-            await run_scrape_job(
-                settings.demo_target_url,
-                settings.demo_site_name,
+            orchestrator = HealScrapeOrchestrator(
+                strategy_repo=strategy_repo,
+                repair_repo=repair_repo,
+                snapshot_repo=snapshot_repo,
+                schema=DEMO_SCHEMA,
+                fields=DEMO_FIELDS,
             )
-        except Exception as e:
-            logger.error(f"Scrape job failed: {e}")
-        await asyncio.sleep(30)
+
+            orch_result = await orchestrator.run(html, url, site.id)
+            logger.info(f"Scraped {url}: quality={orch_result.quality_score:.2f}, healed={orch_result.healed}")
+            return orch_result
+
+    except Exception as e:
+        logger.error(f"Scrape failed for {url}: {e}")
+        return None
+    finally:
+        await transport.close()
+
+
+async def worker_main():
+    settings = get_settings()
+    urls = [
+        (settings.demo_target_url, settings.demo_site_name),
+        ("https://quotes.toscrape.com/", "quotes-toscrape"),
+        ("https://books.toscrape.com/catalogue/page-2.html", "books-toscrape-demo"),
+    ]
+
+    logger.info("Worker starting direct scrape mode")
+    for url, name in urls:
+        result = await scrape_and_store(url, name)
+        if result:
+            logger.info(f"Stored snapshot for {name}")
+        await asyncio.sleep(2)
+
+    logger.info("Worker scrape cycle complete. Waiting 60s before next cycle...")
+    await asyncio.sleep(60)
+    await worker_main()
 
 
 def start_scheduler():
-    asyncio.run(scheduler_loop())
+    asyncio.run(worker_main())
 
 
 if __name__ == "__main__":

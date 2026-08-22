@@ -1,6 +1,14 @@
-import httpx
+import logging
+import time
 from enum import Enum
 from typing import Optional
+from urllib.parse import urlparse
+import httpx
+from app.core.resilience.proxy_manager import RotatingProxyManager
+from app.core.resilience.antibot import CloudflareBypass, AntiBotDetector, BotStatus
+from app.core.collection.vault import SessionVault
+
+logger = logging.getLogger("healscrape.transport")
 
 
 class StatusClass(str, Enum):
@@ -20,62 +28,112 @@ def classify_status(status_code: int) -> StatusClass:
     return StatusClass.fatal
 
 
-class Transport:
-    def __init__(self, vault=None):
+class StealthTransport:
+    def __init__(
+        self,
+        vault: Optional[SessionVault] = None,
+        proxy_manager: Optional[RotatingProxyManager] = None,
+        cf_bypass: Optional[CloudflareBypass] = None,
+    ):
         self.vault = vault
+        self.proxy_manager = proxy_manager
+        self.cf_bypass = cf_bypass
         self._client: Optional[httpx.AsyncClient] = None
-        self._stealth_client = None
         self._use_stealth = False
+
+    async def _get_proxy_dict(self) -> Optional[dict]:
+        if not self.proxy_manager:
+            return None
+        proxy = await self.proxy_manager.get_proxy()
+        if proxy:
+            return proxy.dict
+        return None
+
+    def _build_headers(self, url: Optional[str] = None) -> dict:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        if self.vault:
+            profile = self.vault.get_session()
+            headers["User-Agent"] = profile.get("user_agent", headers["User-Agent"])
+            headers.update(profile.get("headers", {}))
+            if url:
+                cookies = self.vault.get_cookies_for(url)
+                if cookies:
+                    headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+        return headers
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            }
-            if self.vault:
-                profile = self.vault.get_session()
-                headers["User-Agent"] = profile["user_agent"]
-                headers.update(profile.get("headers", {}))
-            self._client = httpx.AsyncClient(
-                timeout=30.0,
-                follow_redirects=True,
-                headers=headers,
-            )
+            headers = self._build_headers()
+            self._client = httpx.AsyncClient(timeout=30.0, follow_redirects=True, headers=headers)
         return self._client
 
     async def fetch(self, url: str) -> tuple[Optional[str], StatusClass, int]:
-        try:
-            client = self._get_client()
-            resp = await client.get(url)
-            status = classify_status(resp.status_code)
+        max_retries = 3
+        last_status = StatusClass.fatal
+        last_code = 0
 
-            if status == StatusClass.blocked and self.vault and not self._use_stealth:
-                self.vault.rotate()
-                self._use_stealth = True
-                return await self._fetch_stealth(url)
+        for attempt in range(max_retries):
+            client = None
+            try:
+                headers = self._build_headers(url)
+                proxy_dict = await self._get_proxy_dict()
 
-            return resp.text if status == StatusClass.success else None, status, resp.status_code
-        except httpx.TimeoutException:
-            return None, StatusClass.retryable, 0
-        except Exception:
-            return None, StatusClass.fatal, 0
+                if proxy_dict:
+                    client = httpx.AsyncClient(timeout=30.0, follow_redirects=True, headers=headers, proxies=proxy_dict)
+                else:
+                    client = self._get_client()
 
-    async def _fetch_stealth(self, url: str) -> tuple[Optional[str], StatusClass, int]:
-        try:
-            from curl_cffi import requests as cffi_requests
-            profile = self.vault.get_session() if self.vault else None
-            headers = profile.get("headers", {}) if profile else {}
-            resp = cffi_requests.get(
-                url,
-                headers=headers,
-                impersonate="chrome120",
-                timeout=15.0,
-            )
-            if resp.status_code == 200:
-                return resp.text, StatusClass.success, 200
-            return None, classify_status(resp.status_code), resp.status_code
-        except Exception:
-            return None, StatusClass.fatal, 0
+                resp = await client.get(url)
+                status = classify_status(resp.status_code)
+                bot_status = AntiBotDetector.detect(resp.text or "", resp.status_code)
+
+                if bot_status == BotStatus.BLOCKED and self.cf_bypass and not self._use_stealth:
+                    self._use_stealth = True
+                    text, cf_status, code = await self.cf_bypass.fetch(url)
+                    if text:
+                        return text, StatusClass.success if cf_status == BotStatus.ALLOWED else StatusClass.blocked, code
+                    return text, StatusClass.blocked, code
+
+                if status == StatusClass.blocked and self.vault:
+                    self.vault.rotate()
+
+                if proxy_dict and status in (StatusClass.blocked, StatusClass.retryable):
+                    proxy = await self.proxy_manager.get_proxy()
+                    if proxy:
+                        await self.proxy_manager.mark_failed(proxy)
+                    if attempt < max_retries - 1:
+                        continue
+
+                if proxy_dict and status == StatusClass.success:
+                    proxy = await self.proxy_manager.get_proxy()
+                    if proxy:
+                        await self.proxy_manager.mark_success(proxy)
+
+                last_status = status
+                last_code = resp.status_code
+                return (resp.text if status == StatusClass.success else None, status, resp.status_code)
+
+            except httpx.TimeoutException:
+                last_status = StatusClass.retryable
+                if proxy_dict:
+                    proxy = await self.proxy_manager.get_proxy()
+                    if proxy:
+                        await self.proxy_manager.mark_failed(proxy)
+            except Exception:
+                last_status = StatusClass.fatal
+                if proxy_dict:
+                    proxy = await self.proxy_manager.get_proxy()
+                    if proxy:
+                        await self.proxy_manager.mark_failed(proxy)
+            finally:
+                if client and client is not self._client:
+                    await client.aclose()
+
+        return None, last_status, last_code
 
     async def close(self):
         if self._client:

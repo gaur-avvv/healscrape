@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException, Response
 from sqlalchemy import select
 from typing import Optional
 from pydantic import BaseModel
@@ -8,7 +8,7 @@ from app.database.models import Site, Strategy, RepairEvent, Snapshot, StrategyT
 from app.repositories import StrategyRepository, RepairEventRepository, SnapshotRepository
 from app.core.orchestrator import HealScrapeOrchestrator
 from app.core.quality.contracts import EntitySchema, FieldSchema, FieldType
-from app.core.collection.transport import Transport
+from app.core.collection.transport import StealthTransport
 from app.config import get_settings
 
 router = APIRouter()
@@ -75,6 +75,19 @@ class BenchmarkResult(BaseModel):
     recovery_rate: float
 
 
+class EnqueueTask(BaseModel):
+    url: str
+    site_name: str
+    site_id: Optional[str] = None
+
+
+class QueueStatus(BaseModel):
+    queue_length: int
+    dlq_length: int
+    workers: dict
+    worker_count: int
+
+
 @router.get("/health")
 async def health():
     return {"status": "ok", "service": "healscrape"}
@@ -122,8 +135,7 @@ async def get_snapshots(site_id: str):
 
 @router.post("/sites/{site_id}/scrape")
 async def trigger_scrape(site_id: str):
-    from app.workers.scheduler import run_scrape_job
-    import asyncio
+    from app.workers.scheduler import enqueue_task
 
     async with async_session() as session:
         result = await session.execute(select(Site).where(Site.id == site_id))
@@ -131,8 +143,8 @@ async def trigger_scrape(site_id: str):
         if not site:
             return {"status": "error", "message": "Site not found"}
 
-    asyncio.create_task(run_scrape_job(site.url, site.name, site_id))
-    return {"status": "triggered", "site_id": site_id}
+    task_id = await enqueue_task(site.url, site.name, site_id)
+    return {"status": "queued", "site_id": site_id, "task_id": task_id}
 
 
 @router.post("/sites/{site_id}/mutate")
@@ -153,11 +165,16 @@ async def inject_mutation(site_id: str, mutation_type: str = "class_rename"):
 
     mutated_html, mutated_element = mutate_html(snapshot.raw_html or "<html></html>", mutation_type)
 
-    from app.workers.scheduler import run_scrape_job
-    import asyncio
-    asyncio.create_task(run_scrape_job(snapshot.url, site_id=site_id))
+    from app.workers.scheduler import enqueue_task
 
-    return {"status": "mutated", "site_id": site_id, "mutation_type": mutation_type, "mutated_element": mutated_element}
+    async with async_session() as session:
+        result = await session.execute(select(Site).where(Site.id == site_id))
+        site = result.scalar_one_or_none()
+        if not site:
+            return {"status": "error", "message": "No site found for this id"}
+
+    task_id = await enqueue_task(snapshot.url, site_name=site.name, site_id=site.id)
+    return {"status": "mutated", "site_id": site_id, "mutation_type": mutation_type, "mutated_element": mutated_element, "task_id": task_id}
 
 
 @router.get("/benchmark")
@@ -195,63 +212,144 @@ async def get_benchmark():
     )
 
 
-@router.get("/social/reddit/{subreddit}")
-async def scrape_reddit(subreddit: str, sort: str = "hot", limit: int = 25):
-    from app.core.social.scrapers.reddit import RedditScraper
-    from app.core.social.analysis.sentiment import SentimentAnalyzer
+@router.get("/search")
+async def search(query: str, max_results: int = 10):
+    from app.core.search.duckduckgo import DuckDuckGoSearch
 
-    scraper = RedditScraper()
-    posts = await scraper.fetch_subreddit(subreddit, sort=sort, limit=limit)
-    await scraper.close()
-
-    analyzer = SentimentAnalyzer()
-    for post in posts:
-        result = await analyzer.analyze(post.content[:500])
-        if result:
-            post.sentiment = result.label
-            post.sentiment_score = result.score
-
-    return {"platform": "reddit", "subreddit": subreddit, "posts": [p.model_dump() for p in posts], "count": len(posts)}
+    searcher = DuckDuckGoSearch()
+    results = await searcher.search(query, max_results=max_results)
+    return {"query": query, "results": [r.__dict__ for r in results], "count": len(results)}
 
 
-@router.get("/social/youtube/trending")
-async def youtube_trending(region: str = "US"):
-    from app.core.social.scrapers.youtube import YouTubeScraper
+@router.get("/scrape-url")
+async def scrape_url(url: str, use_proxies: bool = False):
+    from app.core.collection.transport import StealthTransport
+    from app.core.collection.vault import SessionVault
+    from app.core.resilience.proxy_manager import get_proxy_manager
+    from app.core.resilience.antibot import CloudflareBypass
 
-    scraper = YouTubeScraper()
-    posts = await scraper.fetch_trending(region=region)
-    await scraper.close()
+    proxy_manager = None
+    if use_proxies:
+        proxy_manager = get_proxy_manager()
+        if proxy_manager.proxy_count == 0:
+            await proxy_manager.load_free_proxies()
 
-    return {"platform": "youtube", "region": region, "posts": [p.model_dump() for p in posts], "count": len(posts)}
+    transport = StealthTransport(
+        vault=SessionVault(),
+        proxy_manager=proxy_manager,
+        cf_bypass=CloudflareBypass(proxy_manager=proxy_manager) if proxy_manager else None,
+    )
+
+    html, status, code = await transport.fetch(url)
+    await transport.close()
+
+    return {
+        "url": url,
+        "status": status.value,
+        "code": code,
+        "has_content": html is not None and len(html) > 0,
+        "html_length": len(html) if html else 0,
+        "raw_html": html[:10000] if html else None,
+        "proxy_stats": proxy_manager.get_stats() if proxy_manager else None,
+        "fingerprint": "chrome_120",
+    }
 
 
-@router.get("/social/youtube/{video_id}")
-async def youtube_video(video_id: str):
-    from app.core.social.scrapers.youtube import YouTubeScraper
-    from app.core.social.analysis.sentiment import SentimentAnalyzer
+@router.get("/proxy/status")
+async def proxy_status():
+    from app.core.resilience.proxy_manager import get_proxy_manager
 
-    scraper = YouTubeScraper()
-    post = await scraper.fetch_video(video_id)
-    await scraper.close()
-
-    if not post:
-        return {"error": "Video not found"}
-
-    analyzer = SentimentAnalyzer()
-    result = await analyzer.analyze(post.content[:500])
-    if result:
-        post.sentiment = result.label
-        post.sentiment_score = result.score
-
-    return {"platform": "youtube", "post": post.model_dump()}
+    pm = get_proxy_manager()
+    if pm.proxy_count == 0:
+        await pm.load_free_proxies()
+    return pm.get_stats()
 
 
-@router.get("/social/analyze")
-async def analyze_content(text: str):
-    from app.core.social.analysis.sentiment import SentimentAnalyzer
+@router.get("/etl/snapshots")
+async def etl_snapshots(limit: int = 50):
+    from sqlalchemy import select
+    from app.database.models import Snapshot
+    from app.core.etl.pipeline import transform_snapshot
 
-    analyzer = SentimentAnalyzer()
-    result = await analyzer.analyze(text)
-    if result:
-        return result.model_dump()
-    return {"error": "Could not analyze text"}
+    async with async_session() as session:
+        result = await session.execute(
+            select(Snapshot).order_by(Snapshot.created_at.desc()).limit(limit)
+        )
+        snapshots = list(result.scalars().all())
+
+    cleaned = []
+    for s in snapshots:
+        cleaned.append(transform_snapshot({
+            "id": s.id,
+            "url": s.url,
+            "raw_html": s.raw_html,
+            "extracted_data": s.extracted_data,
+            "quality_score": s.quality_score,
+            "fingerprint": s.fingerprint,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+        }))
+
+    return {"count": len(cleaned), "snapshots": cleaned}
+
+
+@router.get("/etl/export/{fmt}")
+async def etl_export(fmt: str):
+    import csv
+    import io
+    from sqlalchemy import select
+    from app.database.models import Snapshot
+    from app.core.etl.pipeline import transform_snapshot
+
+    async with async_session() as session:
+        result = await session.execute(
+            select(Snapshot).order_by(Snapshot.created_at.desc()).limit(100)
+        )
+        snapshots = list(result.scalars().all())
+
+    cleaned = []
+    for s in snapshots:
+        cleaned.append(transform_snapshot({
+            "id": s.id,
+            "url": s.url,
+            "raw_html": s.raw_html,
+            "extracted_data": s.extracted_data,
+            "quality_score": s.quality_score,
+            "fingerprint": s.fingerprint,
+            "created_at": s.created_at.isoformat() if s.created_at else None,
+        }))
+
+    if fmt == "csv":
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=["id", "url", "domain", "title", "quality_score", "scraped_at", "has_content", "text_length", "prices_found", "price_count"])
+        writer.writeheader()
+        for row in cleaned:
+            writer.writerow({k: row.get(k, "") for k in ["id", "url", "domain", "title", "quality_score", "scraped_at", "has_content", "text_length", "prices_found", "price_count"]})
+        return Response(content=output.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=healscrape_export.csv"})
+
+    return {"count": len(cleaned), "snapshots": cleaned}
+
+
+@router.post("/enqueue", response_model=dict)
+async def enqueue_task_endpoint(task: EnqueueTask):
+    from app.workers.scheduler import enqueue_task
+
+    task_id = await enqueue_task(task.url, task.site_name, task.site_id)
+    return {"status": "queued", "task_id": task_id}
+
+
+@router.get("/queue/status", response_model=QueueStatus)
+async def queue_status():
+    from app.workers.scheduler import get_queue_status
+
+    status = await get_queue_status()
+    return QueueStatus(**status)
+
+
+@router.get("/queue/results/{task_id}")
+async def queue_result(task_id: str):
+    from app.workers.scheduler import get_task_result
+
+    result = await get_task_result(task_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Task result not found")
+    return result

@@ -20,6 +20,7 @@ dependencies = [
     "alembic>=1.13.0",
     "prometheus-client>=0.20.0",
     "google-generativeai>=0.7.0",
+    "curl-cffi>=0.6.0",
 ]
 
 [project.optional-dependencies]
