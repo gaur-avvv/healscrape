@@ -9,10 +9,13 @@ const C = {
   red: "#ef4444", yellow: "#eab308", purple: "#a855f7",
 };
 
-const card = { background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, padding: "20px 24px" };
+const card = { background: C.card, border: "1px solid " + C.border, borderRadius: 16, padding: "20px 24px" };
 const btn = (bg) => ({ background: bg, color: "#fff", border: "none", borderRadius: 10, padding: "10px 20px", fontSize: 13, fontWeight: 600, cursor: "pointer" });
-const input = { background: C.bg, border: `1px solid ${C.borderLight}`, borderRadius: 10, padding: "10px 14px", color: C.text, fontSize: 13, width: "100%", outline: "none" };
-const badge = (color) => ({ background: `${color}15`, color, border: `1px solid ${color}30`, borderRadius: 20, padding: "4px 12px", fontSize: 11, fontWeight: 700, textTransform: "uppercase" as const });
+const input = { background: C.bg, border: "1px solid " + C.borderLight, borderRadius: 10, padding: "10px 14px", color: C.text, fontSize: 13, width: "100%", outline: "none" };
+
+function badge(color) {
+  return { background: color + "15", color, border: "1px solid " + color + "30", borderRadius: 20, padding: "4px 12px", fontSize: 11, fontWeight: 700, textTransform: "uppercase" };
+}
 
 export default function App() {
   const [page, setPage] = useState("dashboard");
@@ -32,9 +35,9 @@ export default function App() {
       const d = e.detail;
       setLiveData(d);
       setPipeline(d.status);
-      log(d.status === "SUCCESS" ? "SUCCESS" : d.status === "LOCAL_HEALED" ? "SUCCESS" : "INFO", `${d.status}: ${d.dataValue} via ${d.selector}`);
+      log(d.status === "SUCCESS" || d.status === "LOCAL_HEALED" ? "SUCCESS" : "INFO", d.status + ": " + d.dataValue + " via " + d.selector);
     };
-    const onMedia = (e) => { setMediaList(p => [e.detail, ...p].slice(0, 50)); log("MEDIA", `${e.detail.type}: ${e.detail.downloadLink.substring(0, 60)}...`); };
+    const onMedia = (e) => { setMediaList(p => [e.detail, ...p].slice(0, 50)); log("MEDIA", e.detail.type + ": " + e.detail.downloadLink.substring(0, 60)); };
     window.addEventListener("AegisDataIngestionStream", onText);
     window.addEventListener("AegisNetworkStreamDiscovered", onMedia);
     checkExt();
@@ -43,16 +46,19 @@ export default function App() {
   }, []);
 
   const checkExt = () => {
-    if (typeof chrome !== "undefined"?.runtime?.sendMessage) {
+    if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage(EXT_ID, { action: "GET_STATUS" }, r => setExtConnected(!chrome.runtime.lastError));
     }
   };
 
   const startPipeline = () => {
+    if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
+      log("CRITICAL", "Chrome extension not found"); return;
+    }
     chrome.runtime.sendMessage(EXT_ID, { action: "START_EXTRACTION_PIPELINE", targetUrl, targetSelector, fieldKey }, r => {
-      if (chrome.runtime.lastError) { log("CRITICAL", "Extension not found"); return; }
+      if (chrome.runtime.lastError) { log("CRITICAL", "Extension communication failed"); return; }
       setPipeline("ACTIVE");
-      log("INFO", `Pipeline started: ${targetUrl}`);
+      log("INFO", "Pipeline started: " + targetUrl);
     });
   };
 
@@ -69,9 +75,8 @@ export default function App() {
   };
 
   return (
-    <div style={{ fontFamily: "'Inter', system-ui, sans-serif", background: C.bg, color: C.text, minHeight: "100vh", display: "flex", flexDirection: "column" }}>
-      {/* Header */}
-      <header style={{ padding: "16px 28px", borderBottom: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+    <div style={{ fontFamily: "system-ui, -apple-system, sans-serif", background: C.bg, color: C.text, minHeight: "100vh", display: "flex", flexDirection: "column" }}>
+      <header style={{ padding: "16px 28px", borderBottom: "1px solid " + C.border, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <div>
           <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, color: C.accent }}>HealScrape</h1>
           <p style={{ margin: 0, fontSize: 12, color: C.muted }}>Self-Healing Data Ingestion Infrastructure</p>
@@ -82,19 +87,15 @@ export default function App() {
         </div>
       </header>
 
-      {/* Nav */}
-      <nav style={{ padding: "8px 28px", borderBottom: `1px solid ${C.border}`, display: "flex", gap: 4 }}>
+      <nav style={{ padding: "8px 28px", borderBottom: "1px solid " + C.border, display: "flex", gap: 4 }}>
         {["dashboard", "extension", "media", "logs"].map(p => (
           <button key={p} onClick={() => setPage(p)} style={{ padding: "6px 14px", background: page === p ? C.accent : "transparent", color: page === p ? "#fff" : C.muted, border: "none", borderRadius: 8, cursor: "pointer", fontWeight: 600, fontSize: 12, textTransform: "uppercase" }}>{p}</button>
         ))}
       </nav>
 
-      {/* Content */}
       <main style={{ padding: 24, flex: 1, overflowY: "auto" }}>
-
         {page === "dashboard" && (
           <div>
-            {/* Metrics */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12, marginBottom: 20 }}>
               {[{ l: "Uptime", v: "99.9%", c: C.green }, { l: "Heal Rate", v: "96.4%", c: C.accent }, { l: "Token Saved", v: "95%+", c: C.purple }, { l: "Latency", v: "<2.5s", c: C.yellow }].map((m, i) => (
                 <div key={i} style={{ ...card, textAlign: "center" }}>
@@ -104,23 +105,17 @@ export default function App() {
               ))}
             </div>
 
-            {/* Diff View */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 20 }}>
-              <div style={{ ...card, borderColor: `${C.red}40` }}>
+              <div style={{ ...card, borderColor: C.red + "40" }}>
                 <p style={{ margin: "0 0 8px", fontSize: 11, color: C.red, fontWeight: 700 }}>⚠ BROKEN</p>
-                <pre style={{ background: C.bg, padding: 12, borderRadius: 8, fontSize: 11, color: C.red, margin: 0, border: `1px solid ${C.border}` }}>{`<span class="old-price">
-  [DELETED]
-</span>`}</pre>
+                <pre style={{ background: C.bg, padding: 12, borderRadius: 8, fontSize: 11, color: C.red, margin: 0, border: "1px solid " + C.border }}>{'<span class="old-price">\n  [DELETED]\n</span>'}</pre>
               </div>
-              <div style={{ ...card, borderColor: `${C.green}40` }}>
+              <div style={{ ...card, borderColor: C.green + "40" }}>
                 <p style={{ margin: "0 0 8px", fontSize: 11, color: C.green, fontWeight: 700 }}>✓ HEALED</p>
-                <pre style={{ background: C.bg, padding: 12, borderRadius: 8, fontSize: 11, color: C.green, margin: 0, border: `1px solid ${C.border}` }}>{`<span class="new-price">
-  $199.99
-</span>`}</pre>
+                <pre style={{ background: C.bg, padding: 12, borderRadius: 8, fontSize: 11, color: C.green, margin: 0, border: "1px solid " + C.border }}>{'<span class="new-price">\n  $199.99\n</span>'}</pre>
               </div>
             </div>
 
-            {/* Live Value */}
             {liveData && (
               <div style={{ ...card, display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
                 <div>
@@ -134,7 +129,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Quick Demo */}
             <div style={{ ...card, textAlign: "center" }}>
               <p style={{ margin: "0 0 8px", fontSize: 14, fontWeight: 700 }}>Self-Healing Demo</p>
               <p style={{ margin: "0 0 12px", fontSize: 12, color: C.muted }}>Run the 4-phase healing sequence</p>
@@ -192,7 +186,7 @@ export default function App() {
             <h3 style={{ color: C.accent, marginTop: 0 }}>Event Log</h3>
             <div style={{ ...card, maxHeight: 500, overflowY: "auto" }}>
               {logs.map(l => (
-                <div key={l.id} style={{ display: "flex", gap: 10, padding: "6px 0", borderBottom: `1px solid ${C.border}`, fontSize: 12 }}>
+                <div key={l.id} style={{ display: "flex", gap: 10, padding: "6px 0", borderBottom: "1px solid " + C.border, fontSize: 12 }}>
                   <span style={{ color: C.muted, minWidth: 60 }}>{l.time}</span>
                   <span style={{ color: l.type === "SUCCESS" ? C.green : l.type === "CRITICAL" ? C.red : l.type === "MEDIA" ? C.purple : C.accent, fontWeight: 700, minWidth: 80 }}>[{l.type}]</span>
                   <span style={{ color: C.text }}>{l.msg}</span>

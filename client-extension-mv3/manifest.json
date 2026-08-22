@@ -10,7 +10,8 @@
     "storage",
     "tabs",
     "declarativeNetRequest",
-    "declarativeNetRequestFeedback"
+    "declarativeNetRequestFeedback",
+    "webRequest"
   ],
   "host_permissions": [
     "http://localhost:8000/*",

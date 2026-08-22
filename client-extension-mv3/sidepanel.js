@@ -7,10 +7,11 @@ const currentUrl = document.getElementById("currentUrl");
 
 function addLog(type, msg) {
   const entry = document.createElement("div");
-  entry.className = `log-entry log-${type}`;
-  entry.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  entry.style.cssText = "margin-bottom:4px;";
+  const colors = { SUCCESS: "#3fb950", HEALING: "#d29922", CRITICAL: "#f85149", INFO: "#58a6ff", MEDIA: "#a855f7" };
+  entry.innerHTML = '<span style="color:#484f58">[' + new Date().toLocaleTimeString() + ']</span> <span style="font-weight:700;color:' + (colors[type] || "#8b949e") + '">[' + type + ']</span> ' + msg;
   logBox.prepend(entry);
-  if (logBox.children.length > 50) logBox.lastChild.remove();
+  if (logBox.children.length > 30) logBox.lastChild.remove();
 }
 
 function updateConfig() {
@@ -22,25 +23,9 @@ function updateConfig() {
 }
 
 chrome.runtime.onMessage.addListener((message) => {
-  if (message.event === "LOCAL_HEAL_SUCCESS") {
-    addLog("SUCCESS", `Locally healed: ${message.selector}`);
-    statusText.textContent = "Locally Healed (Gemini Nano)";
-  }
-  if (message.event === "ESCALATE_TO_BACKEND") {
-    addLog("HEALING", "Escalating to FastAPI backend...");
-    statusText.textContent = "Escalating to Backend...";
-  }
-  if (message.event === "BACKEND_HEAL_COMPLETE") {
-    addLog("SUCCESS", `Backend healed: ${message.data?.healedSelector || "done"}`);
-    statusText.textContent = "Backend Heal Complete";
-  }
-  if (message.event === "BACKEND_HEAL_FAILED") {
-    addLog("CRITICAL", `Backend failed: ${message.error}`);
-    statusText.textContent = "Heal Failed";
-  }
-  if (message.event === "HEAL_STATUS_UPDATE") {
-    addLog("INFO", `Status: ${message.status}`);
-    statusText.textContent = message.status;
+  if (message.event === "REPAIR_MATRIX_RECEIVED") {
+    addLog("SUCCESS", "Remote heal received: " + message.selector);
+    statusText.textContent = "Healed: " + message.selector;
   }
 });
 
