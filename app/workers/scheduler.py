@@ -1,60 +1,108 @@
 import asyncio
-import time
-import schedule
-from app.core.collection.brightdata import BrightDataClient
+import logging
 from app.core.collection.transport import Transport
-from app.core.extraction.router import ExtractionRouter
-from app.core.quality.scoring import score_extraction
+from app.core.orchestrator import HealScrapeOrchestrator
 from app.core.quality.contracts import EntitySchema, FieldSchema, FieldType
-from app.core.intelligence.fingerprints import compute_fingerprint
+from app.database import async_session
+from app.database.models import Site, StrategyTypeEnum
+from app.repositories import StrategyRepository, RepairEventRepository, SnapshotRepository
+
+logger = logging.getLogger("healscrape.worker")
+
+DEMO_SCHEMA = EntitySchema(
+    entity_type="product",
+    fields=[
+        FieldSchema(name="name", field_type=FieldType.string, nullable=False),
+        FieldSchema(name="price", field_type=FieldType.price, nullable=False),
+        FieldSchema(name="image", field_type=FieldType.image, nullable=True),
+    ],
+)
+
+DEMO_FIELDS = {
+    "name": {"css_selector": "h1"},
+    "price": {"css_selector": ".price"},
+    "image": {"css_selector": "img"},
+}
 
 
-async def run_scrape_job(url: str, site_name: str):
-    print(f"[Worker] Scraping {url}")
+async def run_scrape_job(url: str, site_name: str, site_id: str | None = None):
+    logger.info(f"Scraping {url}")
     transport = Transport()
-    router = ExtractionRouter()
 
-    html, status, code = await transport.fetch(url)
+    async with async_session() as session:
+        from sqlalchemy import select
+        if site_id is None:
+            stmt = select(Site).where(Site.name == site_name)
+            result = await session.execute(stmt)
+            site = result.scalar_one_or_none()
+            if not site:
+                import uuid
+                site = Site(id=str(uuid.uuid4()), name=site_name, url=url)
+                session.add(site)
+                await session.commit()
+            site_id = site.id
+
+        strategy_repo = StrategyRepository(session)
+        repair_repo = RepairEventRepository(session)
+        snapshot_repo = SnapshotRepository(session)
+
+        orchestrator = HealScrapeOrchestrator(
+            strategy_repo=strategy_repo,
+            repair_repo=repair_repo,
+            snapshot_repo=snapshot_repo,
+            schema=DEMO_SCHEMA,
+            fields=DEMO_FIELDS,
+        )
+
+        html, status, code = await transport.fetch(url)
+
     await transport.close()
 
     if not html:
-        print(f"[Worker] Failed to fetch {url}: {status} ({code})")
+        logger.error(f"Failed to fetch {url}: {status} ({code})")
         return
 
-    fields = {
-        "name": {"css_selector": "h1"},
-        "price": {"css_selector": ".price"},
-        "image": {"css_selector": "img"},
-    }
-    schema = EntitySchema(
-        entity_type="product",
-        fields=[
-            FieldSchema(name="name", field_type=FieldType.string),
-            FieldSchema(name="price", field_type=FieldType.price),
-            FieldSchema(name="image", field_type=FieldType.url, nullable=True),
-        ],
-    )
+    async with async_session() as session:
+        strategy_repo = StrategyRepository(session)
+        repair_repo = RepairEventRepository(session)
+        snapshot_repo = SnapshotRepository(session)
 
-    soup = router.extract_all(__import__("bs4").BeautifulSoup(html, "lxml"), fields)
-    data = {k: v.value for k, v in soup.items()}
-    quality = score_extraction(data, schema)
-    fingerprint = compute_fingerprint(html)
+        orchestrator = HealScrapeOrchestrator(
+            strategy_repo=strategy_repo,
+            repair_repo=repair_repo,
+            snapshot_repo=snapshot_repo,
+            schema=DEMO_SCHEMA,
+            fields=DEMO_FIELDS,
+        )
 
-    print(f"[Worker] Extracted: {data}")
-    print(f"[Worker] Quality: {quality.score:.2f}")
-    print(f"[Worker] Fingerprint: {fingerprint}")
+        result = await orchestrator.run(html, url, site_id)
+
+    logger.info(f"Status: {result.status}, Quality: {result.quality_score:.2f}, Healed: {result.healed}")
+    if result.healed_fields:
+        logger.info(f"Healed fields: {result.healed_fields}")
+    if result.repair_event_id:
+        logger.info(f"Repair event: {result.repair_event_id}")
+
+    return result
+
+
+async def scheduler_loop():
+    from app.config import get_settings
+    settings = get_settings()
+
+    while True:
+        try:
+            await run_scrape_job(
+                settings.demo_target_url,
+                settings.demo_site_name,
+            )
+        except Exception as e:
+            logger.error(f"Scrape job failed: {e}")
+        await asyncio.sleep(30)
 
 
 def start_scheduler():
-    from app.config import get_settings
-    settings = get_settings()
-    schedule.every(30).seconds.do(
-        lambda: asyncio.run(run_scrape_job(settings.demo_target_url, settings.demo_site_name))
-    )
-
-    while True:
-        schedule.run_pending()
-        time.sleep(1)
+    asyncio.run(scheduler_loop())
 
 
 if __name__ == "__main__":

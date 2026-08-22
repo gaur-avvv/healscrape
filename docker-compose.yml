@@ -9,6 +9,11 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U healscrape"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   redis:
     image: redis:7-alpine
@@ -21,10 +26,21 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8000:8000"
-    env_file: .env
+    environment:
+      - LLM_BACKEND=${LLM_BACKEND:-gemini}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.6-flash}
+      - DATABASE_URL=postgresql+asyncpg://healscrape:healscrape@db:5432/healscrape
+      - REDIS_URL=redis://redis:6379
+      - LOG_LEVEL=INFO
+      - STEALTH_ENABLED=true
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
     volumes:
       - ./app:/app/app
       - ./snapshots:/app/snapshots
@@ -33,10 +49,19 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    env_file: .env
+    environment:
+      - LLM_BACKEND=${LLM_BACKEND:-gemini}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - DATABASE_URL=postgresql+asyncpg://healscrape:healscrape@db:5432/healscrape
+      - REDIS_URL=redis://redis:6379
+      - LOG_LEVEL=INFO
+      - DEMO_TARGET_URL=${DEMO_TARGET_URL:-https://books.toscrape.com/catalogue/page-1.html}
+      - DEMO_SITE_NAME=${DEMO_SITE_NAME:-books-toscrape-demo}
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
     volumes:
       - ./app:/app/app
       - ./snapshots:/app/snapshots

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 
-export default function Benchmark() {
+export default function Benchmark({ api }) {
   const [results, setResults] = useState(null);
   const [running, setRunning] = useState(false);
   const [mutationType, setMutationType] = useState("class_rename");
@@ -8,7 +8,7 @@ export default function Benchmark() {
   const runBenchmark = async () => {
     setRunning(true);
     try {
-      const res = await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/api/benchmark`);
+      const res = await fetch(`${api}/api/benchmark`);
       const data = await res.json();
       setResults(data);
     } catch {
@@ -63,11 +63,7 @@ export default function Benchmark() {
         <h3>Mutation Types</h3>
         <table>
           <thead>
-            <tr>
-              <th>Mutation</th>
-              <th>Description</th>
-              <th>Severity</th>
-            </tr>
+            <tr><th>Mutation</th><th>Description</th><th>Severity</th></tr>
           </thead>
           <tbody>
             <tr><td>class_rename</td><td>Renames CSS classes on elements</td><td>Medium</td></tr>

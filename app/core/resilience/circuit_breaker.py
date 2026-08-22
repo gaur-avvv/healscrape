@@ -1,3 +1,4 @@
+import asyncio
 import time
 from enum import Enum
 from typing import Callable, Any, Optional
@@ -48,7 +49,7 @@ class CircuitBreaker:
             raise Exception("Circuit breaker is OPEN")
 
         try:
-            result = await fn(*args, **kwargs) if hasattr(fn, "__await__") else fn(*args, **kwargs)
+            result = await fn(*args, **kwargs) if asyncio.iscoroutinefunction(fn) else fn(*args, **kwargs)
             self.record_success()
             return result
         except Exception as e:

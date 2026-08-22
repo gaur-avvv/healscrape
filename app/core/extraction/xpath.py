@@ -1,4 +1,5 @@
 from typing import Optional
+from bs4 import BeautifulSoup
 from app.core.extraction.base import BaseExtractor, ExtractionResult
 
 

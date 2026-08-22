@@ -1,8 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from app.database import init_db
 from app.api import router
+from app.core.observability.metrics import get_metrics, get_metrics_content_type
 
 
 @asynccontextmanager
@@ -11,7 +12,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="HealScrape", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="HealScrape", version="0.2.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -27,3 +28,8 @@ app.include_router(router, prefix="/api")
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "healscrape"}
+
+
+@app.get("/metrics")
+async def metrics():
+    return Response(content=get_metrics(), media_type=get_metrics_content_type())
